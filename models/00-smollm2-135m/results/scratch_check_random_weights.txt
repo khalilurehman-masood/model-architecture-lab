@@ -1,0 +1,4 @@
+weights copied | missing: [] | unexpected: []
+parameters: ours=134,515,008  hf=134,515,008
+logits shape (1, 5, 49152) | max abs difference vs HF: 9.89e-06
+MATCH: our from-scratch model reproduces HF's output.

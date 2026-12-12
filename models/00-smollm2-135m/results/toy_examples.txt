@@ -1,0 +1,97 @@
+
+======================================================================
+1. RMSNorm: divide by the vector's 'size'
+======================================================================
+x = [3.0, 4.0]  ->  rms = sqrt((9+16)/2) = 3.536
+x / rms = [0.849, 1.131]   (its rms is now 1.0)
+x * 100 = [300.0, 400.0]  ->  normalised = [0.849, 1.131]
+Same direction, same output: the norm removes scale, keeps direction.
+
+======================================================================
+2. Embedding: a lookup table, row = token id
+======================================================================
+E =
+ tensor([[ 0.,  1.,  2.],
+        [ 3.,  4.,  5.],
+        [ 6.,  7.,  8.],
+        [ 9., 10., 11.]])
+ids [2, 0, 2] -> rows
+ tensor([[6., 7., 8.],
+        [0., 1., 2.],
+        [6., 7., 8.]])
+Token 2 appears twice and gets the identical vector both times:
+the embedding alone knows nothing about position or context.
+
+======================================================================
+3. RoPE: rotate by an angle proportional to position
+======================================================================
+q at pos   5, k at pos   3  (distance 2)  ->  q·k = +0.9974
+q at pos  12, k at pos  10  (distance 2)  ->  q·k = +0.9974
+q at pos 100, k at pos  98  (distance 2)  ->  q·k = +0.9974
+q at pos   5, k at pos   1  (distance 4)  ->  q·k = +0.4777
+Same distance -> same score, whatever the absolute positions.
+That is the whole point: attention sees *relative* position for free.
+
+SmolLM2 has 32 pairs per head. Rotation speeds (radians per token):
+  pair 0: 1.0000  -> full circle every 6.3 tokens
+  pair 16: 0.00316 -> full circle every 1,987 tokens
+  pair 31: 0.0000143 -> full circle every 438,460 tokens
+Fast pairs = 'clock second hand' (nearby detail), slow pairs = 'hour hand' (long range).
+
+======================================================================
+4. Causal attention on 4 tokens (1 head, head dim 2)
+======================================================================
+raw scores (row = query token, col = key token):
+ tensor([[-0.700, -0.688, -1.162, -1.193],
+        [ 0.946,  0.992,  1.762,  1.700],
+        [ 0.950,  0.278, -0.431,  0.700],
+        [-0.444, -0.062,  0.408, -0.233]])
+after causal mask (-inf = future, forbidden):
+ tensor([[-0.700,   -inf,   -inf,   -inf],
+        [ 0.946,  0.992,   -inf,   -inf],
+        [ 0.950,  0.278, -0.431,   -inf],
+        [-0.444, -0.062,  0.408, -0.233]])
+softmax weights (each row sums to 1):
+ tensor([[1.000, 0.000, 0.000, 0.000],
+        [0.488, 0.512, 0.000, 0.000],
+        [0.568, 0.290, 0.143, 0.000],
+        [0.165, 0.242, 0.388, 0.204]])
+output = weights @ V  (a weighted average of earlier tokens' values):
+ tensor([[1.000, 0.000],
+        [0.488, 0.512],
+        [0.710, 0.432],
+        [0.553, 0.630]])
+Token 0 can only see itself, so its output is exactly V[0].
+
+======================================================================
+5. Grouped-Query Attention: memory saved in the KV cache
+======================================================================
+multi-head (MHA, 9 kv heads)    :  67.5 KB per token,  566.2 MB at 8192 tokens
+SmolLM2 GQA (3 kv heads)        :  22.5 KB per token,  188.7 MB at 8192 tokens
+multi-query (MQA, 1 kv head)    :   7.5 KB per token,   62.9 MB at 8192 tokens
+Query heads 0,1,2 read kv head 0; 3,4,5 read kv head 1; 6,7,8 read kv head 2.
+
+======================================================================
+6. SwiGLU: SiLU is a smooth on/off switch
+======================================================================
+z       : [-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0]
+silu(z) : [-0.072, -0.238, -0.269, 0.0, 0.731, 1.762, 3.928]
+relu(z) : [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0]
+SiLU = z * sigmoid(z): ~0 for negative z, ~z for positive z, smooth in between.
+gate [-0.142, 0.311, 2.858] * up [2.0, 2.0, 2.0] = [-0.285, 0.622, 5.715]
+Gate decides how much of each 'up' feature gets through, per token.
+
+======================================================================
+7. Residual stream: layers add, they never overwrite
+======================================================================
+after layer 0: [1.1, 2.0, 2.8]
+after layer 1: [1.1, 2.3, 2.8]
+If a layer outputs zeros it is simply skipped; information still flows.
+
+======================================================================
+8. Tied LM head: logits = similarity to every token's embedding
+======================================================================
+h = [0.9, 0.8]  logits = h @ E^T = [0.9, 0.8, 1.19]
+probabilities = [0.309, 0.279, 0.412]
+The token whose embedding points the same way as h wins.
+SmolLM2 saves 28.3M parameters by reusing E here: the size of 8 whole layers.

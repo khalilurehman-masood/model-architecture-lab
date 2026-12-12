@@ -1,0 +1,5 @@
+# Tested with torch 2.15, transformers 5.27, huggingface_hub 2.7 (December 2026).
+# CPU-only torch is enough: pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.4
+transformers>=5.0
+huggingface_hub
