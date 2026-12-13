@@ -23,6 +23,8 @@
 | `trace.py` | prints every module in execution order with shapes | no |
 | `toy_examples.py` | hand-checkable numbers for each component | no |
 | `knockout_experiments.py` | breaks one component at a time in the real model | **yes**, ~270 MB |
+| `make_diagram.py` | draws `figures/full_model.svg` (every operation, real numbers) | **yes** |
+| `logit_lens.py` | draws `figures/logit_lens.svg` (the model's guess after every layer) | **yes** |
 | `results/` | outputs of the above | |
 
 ---
@@ -91,6 +93,26 @@ Real shapes from `results/trace.md` (input "The capital of France is", 5 tokens)
 | 13 | `lm_head` | 1×5×576 | 1×5×49152 | (shared with step 1) |
 
 (`rotary_emb` receives the hidden states too, but only to read their dtype and device. It only uses the positions.)
+
+### The full model, every operation
+
+Each of the 5 tokens keeps one colour from input to prediction. Every tensor is drawn as 5 strips
+(one per token), and strip width is proportional to the number of features. So you can watch
+`k_proj` shrink the vector to a third, the heads split and merge, and the MLP expand 2.7× and come
+back. The attention weights (B8), RoPE angles (B5) and predictions (D3) are real numbers from the
+checkpoint, not illustrations.
+
+![SmolLM2-135M full model diagram](figures/full_model.svg)
+
+*Open the image on its own (click it) to zoom in. Regenerate with `python make_diagram.py`.*
+
+What to look for:
+- **B3 → B4:** q, k and v are the same 5 tokens, just sliced into heads. Nothing mixes between tokens yet.
+- **B8:** the only place where tokens exchange information. "The" reads only itself (weight 1.00);
+  "is" spreads its attention over all five. Notice how much every row gives to "The" (0.25–0.61 here):
+  that's the attention sink (§7) already forming in layer 0.
+- **B13–B15:** the widest tensors in the model, but each token is still processed alone.
+- **D3:** all 5 positions make a guess in one pass. That's how training gets 5 lessons from one sentence.
 
 ---
 
@@ -404,6 +426,30 @@ which every position can see. Xiao et al. (2023, StreamingLLM) documented this. 
 Qwen4's config shows a sigmoid output gate on attention (`output_gate_type: sigmoid`), a mechanism the
 Qwen team has linked to removing sinks. We'll check that claim when we get there.
 
+### 7c. Token life: the logit lens (real weights, already run)
+
+What would the model predict if it stopped after layer *k*? Apply the final norm and LM head early,
+at every layer, and read the top guess. `python logit_lens.py` (any prompt with `--prompt`).
+
+![Logit lens](figures/logit_lens.svg)
+
+Full table: `results/logit_lens.md`. **What it shows** (my reading of this one run, not a claim
+from the SmolLM2 authors):
+
+1. **Row "embedding" predicts the input token itself** ("The" → "The" at 1.00). Not a bug: with tied
+   weights, the LM head compares a vector to every embedding, and an untouched embedding matches
+   itself best. Layer 0 immediately moves away from that.
+2. **For ~20 layers the guesses are "punctuation soup"** (`,`, `␣`, `-`). The useful prediction forms
+   late: "capital → of" appears at layer 23, "of → the" at layer 23, "France → is" at layer 27.
+3. **"Paris" climbs from rank ~3,000 to rank 2 only in the last 7 layers** (526 at layer 23 → 31 at 28 → 2 at
+   the output). The fact is assembled at the end, not stored in one early place.
+4. **Position 0 ("The") freezes from layer 11 on** at a flat 0.03 guess. Its vector norm jumps from ~100
+   after layer 10 to ~19,400 after layer 11, while the other tokens never go above ~750. A huge, fixed vector on the first
+   token is the "massive activation" behind the attention sink (Sun et al. 2024): it serves as a parking
+   spot for attention, not as a prediction.
+5. Caveat: the logit lens is a rough tool. Middle layers aren't trained to be read by the final head,
+   so "punctuation soup" can partly mean "not in a readable format yet" rather than "knows nothing".
+
 ---
 
 ## 8. Critical evaluation
@@ -437,7 +483,10 @@ text (→ a different tokenizer).
 2. **Layer redundancy.** If E3 shows middle layers are nearly redundant, can you drop 3–5 of them and
    recover with a short fine-tune on CPU? How much of the "depth beats width" story survives?
 3. **Sink and RoPE interaction.** Does the attention sink still form when RoPE is removed (E2 + E6 together)?
-4. **Tied vs untied.** Only testable by training, but on a tiny scale it's feasible on CPU later with the
+4. **When does a fact appear?** Run the logit lens on 20 factual prompts and record the first layer where
+   the right answer enters the top 10. Is it always the last ~7 layers? Does E3 (skipping those layers)
+   destroy facts but keep grammar?
+5. **Tied vs untied.** Only testable by training, but on a tiny scale it's feasible on CPU later with the
    shared harness: same model, tied vs untied, 5M params, compare loss curves.
 
 ---
