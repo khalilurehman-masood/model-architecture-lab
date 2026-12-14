@@ -58,6 +58,7 @@ python trace.py               # no download (config + tokenizer only, a few MB)
 python scratch.py             # no download: from-scratch model vs HF, random weights
 python scratch.py --real      # downloads ~270 MB
 python knockout_experiments.py
+# or open smollm2_walkthrough.ipynb in Colab: every component as plain Python, number by number
 ```
 
 ## Rules this repo follows
