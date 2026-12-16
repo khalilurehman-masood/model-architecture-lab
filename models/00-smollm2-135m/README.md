@@ -23,6 +23,7 @@
 | `trace.py` | prints every module in execution order with shapes | no |
 | `toy_examples.py` | hand-checkable numbers for each component | no |
 | `knockout_experiments.py` | breaks one component at a time in the real model | **yes**, ~270 MB |
+| `tiny_model_story.md` | **start here if the model still feels blurry**: the tiny example's whole calculation told as a story, each step framed as "what problem are we facing, how does this solve it" | no |
 | `smollm2_walkthrough.ipynb` | **every component as a plain Python program, number by number**, on "I love my country" ([open in Colab](https://colab.research.google.com/github/khalilurehman-masood/model-architecture-lab/blob/main/models/00-smollm2-135m/smollm2_walkthrough.ipynb)) | Part 2 only |
 | `make_diagram.py` | draws `figures/full_model.svg` (every operation, real numbers) | **yes** |
 | `logit_lens.py` | draws `figures/logit_lens.svg` (the model's guess after every layer) | **yes** |

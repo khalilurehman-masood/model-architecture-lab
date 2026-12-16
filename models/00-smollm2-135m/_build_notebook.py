@@ -36,6 +36,8 @@ A language model sounds mysterious, but inside it's only additions, multiplicati
 | **Part 2** | The *real* SmolLM2-135M, checked against our code |
 
 **Sentence:** `I love my country`. Runs on CPU. Part 2 downloads ~270 MB the first time.
+
+**New to this?** Read [the tiny model, explained like I'm telling a friend](tiny_model_story.md) first: the same calculation as Part 1, as a story, step by step: what problem each step solves and how.
 """)
 
 md("""
