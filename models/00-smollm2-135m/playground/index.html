@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiny SmolLM2 playground</title>
+<meta name="claude:search" content="An interactive playground of a tiny language model with the SmolLM2 design: 3 words, 4 numbers per word, one attention head, one layer. Edit any weight or switch off a component and every later step recomputes instantly, with changed numbers highlighted and the arithmetic behind each number shown on tap. Like a spreadsheet of a transformer, with challenges to try.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8ebf0);--mute:light-dark(#5b6170,#9aa1ad);--line:light-dark(#e3e5ea,#262b34);--panel:light-dark(#f6f7f9,#161a21);--red:light-dark(#c1121f,#ff5a63);--blue:light-dark(#0b4f8a,#6fb3f2);--flash:light-dark(#fff1a8,#5a4b00);--t0:#257de0;--t1:#f47230;--t2:#00a884}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Literata,Georgia,serif;overflow-x:clip;padding-bottom:150px}
+h1,h2{font-weight:600;line-height:1.1;margin:0}
+.band{padding-block:clamp(20px,3vw,40px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.scroll{overflow-x:auto}
+code,.num,input,select,button{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header h1{font-size:clamp(32px,5vw,48px)}
+header p{color:var(--mute);max-width:68ch;margin:.6em 0 0}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px}
+select,button,input{font-size:16px;color:var(--ink)}
+select,button{min-height:44px;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:0 12px}
+button{cursor:pointer}button:hover{border-color:var(--blue)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.sent select{font-weight:600;color:#fff;border:0}
+.tog{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer;font-size:15px}
+.tog input{width:20px;height:20px;accent-color:var(--blue)}
+.tog.off{color:var(--red);border-color:var(--red)}
+.result{margin-top:22px;padding:18px;background:var(--blue);color:#fff;border-radius:12px;display:grid;gap:10px}
+.result .guess{font-size:clamp(24px,4vw,34px);font-weight:600}
+.result .row{display:flex;gap:8px;align-items:center;font-size:14px}
+.result .row span:first-child{width:5.5em}
+.result .track{flex:1;height:14px;background:rgba(255,255,255,.2);border-radius:4px;overflow:hidden}
+.result .fill{height:100%;background:#fff}
+</style>
+<header class="band"><div class="wrap">
+  <h1>Tiny SmolLM2 playground</h1>
+  <p>The same design as SmolLM2, shrunk until every number fits on screen: 3 words, 4 numbers per word, one attention head, one layer. Change any number in a white box, or switch a component off, and every later step recomputes. Changed numbers flash. Tap any computed number to see the arithmetic behind it.</p>
+  <div class="bar sent" id="sent"></div>
+  <div class="bar" id="toggles"></div>
+  <div class="bar">
+    <button id="undo">Undo</button>
+    <button id="reset">Reset numbers</button>
+    <button id="rand">New random numbers</button>
+    <button id="copy">Copy numbers for paper</button>
+  </div>
+  <div class="result" id="result" aria-live="polite"></div>
+</div></header>
+
+<style>
+.chal{background:var(--panel)}
+.chal ul{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.chal li{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.chal b{display:block}
+.chal .st{font-size:14px;margin-top:6px;color:var(--mute)}
+.chal .done{color:var(--blue);font-weight:600}
+.chal small{color:var(--mute);font-size:14px}
+</style>
+<section class="band chal"><div class="wrap">
+  <h2>Try these</h2>
+  <ul id="chal"></ul>
+</div></section>
+
+<style>
+.step{border-top:1px solid var(--line)}
+.step h2{font-size:clamp(22px,3vw,30px);display:flex;gap:12px;align-items:baseline}
+.step h2 i{font-style:normal;color:var(--red);font-size:.8em}
+.why{max-width:72ch;margin:.5em 0 1em}
+.why b{color:var(--red);font-weight:600}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start}
+.tbl{border-collapse:collapse;font-size:14px}
+.tbl caption{text-align:left;font-weight:600;padding-bottom:4px;font-family:Literata,Georgia,serif;font-size:15px}
+.tbl th{font-weight:400;color:var(--mute);padding:2px 6px;text-align:right;white-space:nowrap;font-size:13px}
+.tbl td{padding:0;text-align:right}
+.tbl td.o{padding:6px 8px;border:1px solid var(--line);cursor:pointer;font-family:"JetBrains Mono",monospace;white-space:nowrap;transition:background .6s}
+.tbl td.o:hover{outline:2px solid var(--blue)}
+.tbl td.chg{background:var(--flash);transition:none}
+.tbl td.dim{color:var(--mute)}
+.tbl input{width:4.6em;padding:6px 4px;text-align:right;border:1px solid var(--line);border-radius:4px;background:var(--bg)}
+.tbl tr.used input{border-color:var(--blue);border-width:2px}
+.tbl th.w0{color:var(--t0);font-weight:600}.tbl th.w1{color:var(--t1);font-weight:600}.tbl th.w2{color:var(--t2);font-weight:600}
+.note{font-size:14px;color:var(--mute);margin-top:6px}
+</style>
+<main id="steps"></main>
+
+<style>
+.calc{position:fixed;left:0;right:0;bottom:0;background:var(--ink);color:var(--bg);padding:10px max(4vw,16px) calc(10px + env(safe-area-inset-bottom,0px));font:14px/1.45 "JetBrains Mono",monospace;z-index:5;max-height:40vh;overflow:auto}
+.calc .t{font-family:Literata,Georgia,serif;font-weight:600;font-size:15px}
+.calc input[type=range]{width:100%;accent-color:var(--red)}
+.paper{white-space:pre;font-size:13px;background:var(--panel);padding:12px;border-radius:8px;overflow-x:auto}
+</style>
+<section class="band"><div class="wrap">
+  <details id="paperbox"><summary>Numbers for working on paper</summary><pre class="paper" id="paper"></pre></details>
+</div></section>
+<div class="calc" id="calc"><span class="t">Tap any computed number</span> to see how it was calculated. Tap a white box to change it, or use the slider that appears here.</div>
+
+<script>
+{
+const VOCAB = ["I", "love", "my", "country", "home", "."];
+const D = 4, F = 8, T = 3, SLOW = 100000 ** (-2 / 4);
+const TC = ["var(--t0)", "var(--t1)", "var(--t2)"];
+const KEY = "tinyPlayground.v1";
+
+// ---------- numbers ----------
+function seeded(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function makeWeights(seed) {
+  const r = seeded(seed), n = () => Math.round((r() * 2 - 1) * 10) / 10;
+  const m = (a, b) => Array.from({ length: a }, () => Array.from({ length: b }, n));
+  return { E: m(6, D), g1: [1, 1, 1, 1], q: m(D, D), k: m(D, D), v: m(D, D), o: m(D, D), g2: [1, 1, 1, 1], gate: m(F, D), up: m(F, D), down: m(D, F), gf: [1, 1, 1, 1] };
+}
+let W, sent, tg, seed;
+const undo = [];
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.W && s.W.E) { ({ W, sent, tg, seed } = s); return; } } catch (e) {}
+  seed = 11; W = makeWeights(seed); sent = [0, 1, 2];
+  tg = { norm: true, rope: true, scale: true, mask: true, resid: true, silu: true };
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify({ W, sent, tg, seed })); } catch (e) {} }
+
+const f = x => (x === -Infinity ? "−∞" : (x < 0 ? "−" : "+") + Math.abs(x).toFixed(2));
+const f1 = x => (x < 0 ? "−" : "") + Math.abs(x).toFixed(1);
+const dotX = (a, b) => a.map((v, i) => `(${f(v)}×${f(b[i])})`).join(" + ");
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+
+// ---------- the model ----------
+function compute() {
+  const w = sent.map(i => VOCAB[i]), ex = {}, out = { w };
+  const put = (k, val, txt) => { ex[k] = txt; return val; };
+
+  const lin = (name, vecs, M, inName) => vecs.map((vec, t) => M.map((row, r) =>
+    put(`${name}.${t}.${r}`, dot(vec, row), `${name}[${w[t]}][${r}] = ${inName}[${w[t]}] · row ${r} of ${name} table\n= ${dotX(vec, row)}\n= ${f(dot(vec, row))}`)));
+
+  const norm = (name, vecs, g, gName) => vecs.map((vec, t) => {
+    const ss = dot(vec, vec), rms = Math.sqrt(ss / D + 1e-5);
+    return vec.map((v, i) => tg.norm
+      ? put(`${name}.${t}.${i}`, g[i] * v / rms, `RMSNorm of ${w[t]}: squares add up to ${ss.toFixed(3)}, ÷4 = ${(ss / D).toFixed(3)}, √ = rms ${rms.toFixed(3)}\n${name}[${w[t]}][${i}] = ${gName}[${i}] × value ÷ rms = ${f(g[i])} × ${f(v)} ÷ ${rms.toFixed(3)} = ${f(g[i] * v / rms)}`)
+      : put(`${name}.${t}.${i}`, v, `RMSNorm is switched off: the value passes through unchanged (${f(v)})`));
+  });
+
+  out.x = sent.map((id, t) => W.E[id].map((v, i) => put(`x.${t}.${i}`, v, `x[${w[t]}][${i}] = row ${id} ("${VOCAB[id]}") of the vocabulary table, number ${i} = ${f(v)}`)));
+  out.n1 = norm("n1", out.x, W.g1, "γ1");
+  out.q = lin("q", out.n1, W.q, "n1");
+  out.k = lin("k", out.n1, W.k, "n1");
+  out.v = lin("v", out.n1, W.v, "n1");
+
+  const rot = (name, vecs) => vecs.map((vec, t) => {
+    const r = vec.slice(), ang = [t * 1, t * SLOW];
+    for (let p = 0; p < 2; p++) {
+      const a = vec[p], b = vec[p + 2], c = Math.cos(ang[p]), s = Math.sin(ang[p]);
+      const on = tg.rope;
+      r[p] = on ? a * c - b * s : a; r[p + 2] = on ? b * c + a * s : b;
+      const deg = (ang[p] * 180 / Math.PI).toFixed(1);
+      put(`${name}.${t}.${p}`, r[p], on ? `pair ${p} of ${w[t]} (numbers ${p} and ${p + 2}), position ${t}, turned ${deg}°\nnew = a·cos − b·sin = ${f(a)}×${f(c)} − ${f(b)}×${f(s)} = ${f(r[p])}` : `RoPE is off: unchanged (${f(a)})`);
+      put(`${name}.${t}.${p + 2}`, r[p + 2], on ? `pair ${p} of ${w[t]} (numbers ${p} and ${p + 2}), position ${t}, turned ${deg}°\nnew = b·cos + a·sin = ${f(b)}×${f(c)} + ${f(a)}×${f(s)} = ${f(r[p + 2])}` : `RoPE is off: unchanged (${f(b)})`);
+    }
+    return r;
+  });
+  out.qr = rot("qr", out.q);
+  out.kr = rot("kr", out.k);
+
+  const div = tg.scale ? 2 : 1;
+  out.sc = out.qr.map((qv, i) => out.kr.map((kv, j) => {
+    const raw = dot(qv, kv);
+    if (tg.mask && j > i) return put(`sc.${i}.${j}`, -Infinity, `"${w[j]}" comes after "${w[i]}": hidden by the causal mask → −∞`);
+    return put(`sc.${i}.${j}`, raw / div, `score of ${w[i]} looking at ${w[j]} = q'[${w[i]}] · k'[${w[j]}]${tg.scale ? " ÷ √4" : ""}\n= ${dotX(qv, kv)}\n= ${f(raw)}${tg.scale ? ` ÷ 2 = ${f(raw / 2)}` : ""}`);
+  }));
+
+  out.sh = out.sc.map((row, i) => {
+    const m = Math.max(...row), e = row.map(s => Math.exp(s - m)), tot = e.reduce((a, b) => a + b, 0);
+    return e.map((v, j) => put(`sh.${i}.${j}`, v / tot, `share of ${w[j]} for ${w[i]} = exp(score − biggest) ÷ total\nexps of the row: ${e.map(x => x.toFixed(3)).join(", ")} (total ${tot.toFixed(3)})\n= ${v.toFixed(3)} ÷ ${tot.toFixed(3)} = ${(v / tot).toFixed(3)}`));
+  });
+
+  out.a = out.sh.map((row, i) => Array.from({ length: D }, (_, n) => {
+    const val = row.reduce((s, p, j) => s + p * out.v[j][n], 0);
+    return put(`a.${i}.${n}`, val, `blend for ${w[i]}, number ${n} = Σ share × v\n= ${row.map((p, j) => `${p.toFixed(2)}×${f(out.v[j][n])}`).join(" + ")}\n= ${f(val)}`);
+  }));
+  out.m = lin("m", out.a, W.o, "blend");
+  out.h = out.x.map((xv, t) => xv.map((v, i) => tg.resid
+    ? put(`h.${t}.${i}`, v + out.m[t][i], `residual add: x + message = ${f(v)} + ${f(out.m[t][i])} = ${f(v + out.m[t][i])}`)
+    : put(`h.${t}.${i}`, out.m[t][i], `residual add is off: the message replaces x (${f(out.m[t][i])}); the word's original ${f(v)} is lost`)));
+
+  out.n2 = norm("n2", out.h, W.g2, "γ2");
+  out.gate = lin("gate", out.n2, W.gate, "n2");
+  out.up = lin("up", out.n2, W.up, "n2");
+  out.sw = out.gate.map((row, t) => row.map((g, n) => tg.silu
+    ? put(`sw.${t}.${n}`, g / (1 + Math.exp(-g)), `switch = silu(gate) = gate ÷ (1 + e^(−gate)) = ${f(g)} ÷ ${(1 + Math.exp(-g)).toFixed(3)} = ${f(g / (1 + Math.exp(-g)))}`)
+    : put(`sw.${t}.${n}`, g, `SiLU is off: the gate passes straight through (${f(g)})`)));
+  out.hid = out.sw.map((row, t) => row.map((s, n) => put(`hid.${t}.${n}`, s * out.up[t][n], `detector ${n} of ${w[t]} = switch × up = ${f(s)} × ${f(out.up[t][n])} = ${f(s * out.up[t][n])}`)));
+  out.mo = lin("mlp", out.hid, W.down, "detectors");
+  out.h2 = out.h.map((hv, t) => hv.map((v, i) => tg.resid
+    ? put(`h2.${t}.${i}`, v + out.mo[t][i], `residual add: before MLP + MLP message = ${f(v)} + ${f(out.mo[t][i])} = ${f(v + out.mo[t][i])}`)
+    : put(`h2.${t}.${i}`, out.mo[t][i], `residual add is off: the MLP message replaces the notebook (${f(out.mo[t][i])})`)));
+
+  out.nf = norm("nf", out.h2, W.gf, "γf");
+  out.lg = out.nf.map((vec, t) => W.E.map((row, j) => put(`lg.${t}.${j}`, dot(vec, row), `score of "${VOCAB[j]}" after ${w[t]} = final[${w[t]}] · vocabulary row of "${VOCAB[j]}"\n= ${dotX(vec, row)}\n= ${f(dot(vec, row))}`)));
+  out.pr = out.lg.map((row, t) => {
+    const m = Math.max(...row), e = row.map(s => Math.exp(s - m)), tot = e.reduce((a, b) => a + b, 0);
+    return e.map((v, j) => put(`pr.${t}.${j}`, v / tot, `probability of "${VOCAB[j]}" after ${w[t]} = exp(score − biggest) ÷ total = ${v.toFixed(3)} ÷ ${tot.toFixed(3)} = ${(v / tot).toFixed(3)}`));
+  });
+  out.best = out.pr.map(row => row.indexOf(Math.max(...row)));
+  out.ex = ex;
+  return out;
+}
+
+// ---------- page structure ----------
+const STEPS = [
+  { id: "emb", n: 1, title: "Embedding: each word becomes 4 numbers",
+    why: "<b>Problem:</b> a word id like 3 is only a name tag. <b>Fix:</b> look up that word's row in a table of 4 learned numbers per word. Rows used by the sentence have a blue border. These 3 lists are each word's notebook (the residual stream).",
+    w: [["E", "vocabulary table (also used at the end)", VOCAB, ["n0", "n1", "n2", "n3"]]], o: [["x", "x: the notebooks", "x"]] },
+  { id: "n1", n: 2, title: "RMSNorm: same loudness for every word",
+    why: "<b>Problem:</b> numbers drift in size as layers keep adding to them. <b>Fix:</b> divide each word's list by its typical size (rms), then multiply by learned knobs γ. Try setting a knob to 0.",
+    w: [["g1", "knobs γ1", null, ["n0", "n1", "n2", "n3"]]], o: [["n1", "normalised", "n1"]] },
+  { id: "qkv", n: 3, title: "Query, key, value",
+    why: "<b>Problem:</b> each word knows only itself. <b>Fix:</b> a tiny search engine. Every word makes a query (what am I looking for?), a key (what do I contain?) and a value (what I hand over). Each is the normalised list run through its own table: one dot product per row.",
+    w: [["q", "query table", null, ["n0", "n1", "n2", "n3"]], ["k", "key table", null, ["n0", "n1", "n2", "n3"]], ["v", "value table", null, ["n0", "n1", "n2", "n3"]]],
+    o: [["q", "q", "q"], ["k", "k", "k"], ["v", "v", "v"]] },
+  { id: "rope", n: 4, title: "RoPE: stamp the position",
+    why: "<b>Problem:</b> dot products ignore word order. <b>Fix:</b> rotate pairs (n0,n2) and (n1,n3) of q and k by position × speed. Position 1 turns the fast pair 57°, position 2 turns it 115°. Values are not rotated. Switch RoPE off at the top and swap two words to see the order go blind.",
+    w: [], o: [["qr", "q′ (rotated query)", "q′"], ["kr", "k′ (rotated key)", "k′"]] },
+  { id: "att", n: 5, title: "Scores, mask and shares",
+    why: "<b>Problem:</b> which earlier words matter, and how much? <b>Fix:</b> score = q′·k′ ÷ √4. Later words are hidden (−∞). Softmax turns each row into shares that add up to 1. Rows read columns.",
+    w: [], o: [["sc", "scores", "sc", true], ["sh", "shares (each row adds to 1)", "sh", true]] },
+  { id: "mix", n: 6, title: "Blend values, output table, residual add",
+    why: "<b>Problem:</b> turn the shares into information. <b>Fix:</b> blend = shares × values. That is the only moment words exchange information. The output table turns the blend into a message, and the residual add puts it on top of the notebook: x + message.",
+    w: [["o", "output table", null, ["b0", "b1", "b2", "b3"]]], o: [["a", "blend", "blend"], ["m", "message", "msg"], ["h", "x + message", "h"]] },
+  { id: "mlp", n: 7, title: "MLP: each word thinks alone",
+    why: "<b>Problem:</b> attention only averages; it can't process. <b>Fix:</b> normalise, then 8 detectors. Gate decides how open each detector's switch is (SiLU: negative ≈ shut), up is what it would add, the switch times up passes through, and the down table squeezes 8 back to 4. Then another residual add.",
+    w: [["g2", "knobs γ2", null, ["n0", "n1", "n2", "n3"]], ["gate", "gate table (8 detectors)", null, ["n0", "n1", "n2", "n3"]], ["up", "up table (8 detectors)", null, ["n0", "n1", "n2", "n3"]], ["down", "down table", null, ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"]]],
+    o: [["n2", "normalised", "n2"], ["gate", "gate", "gate", false, 8], ["sw", "switch = silu(gate)", "sw", false, 8], ["up", "up", "up", false, 8], ["hid", "switch × up", "det", false, 8], ["mo", "MLP message", "mlp"], ["h2", "notebook after the layer", "h2"]] },
+  { id: "out", n: 8, title: "Final norm and next-word guess",
+    why: "<b>Problem:</b> we have numbers, we need a word. <b>Fix:</b> normalise, then compare with every row of the vocabulary table from step 1 (the same table, reused). High score = good next word; softmax gives probabilities. Every position guesses the word after it.",
+    w: [["gf", "knobs γf", null, ["n0", "n1", "n2", "n3"]]], o: [["nf", "final", "final"], ["lg", "score of each vocabulary word", "lg", false, 6], ["pr", "probabilities", "pr", true, 6]] },
+];
+
+function weightTable(key, cap, rows, cols) {
+  const M = W[key], is2 = Array.isArray(M[0]), R = is2 ? M : [M];
+  const rl = rows || (is2 ? R.map((_, i) => "row " + i) : [""]);
+  return `<div class="scroll"><table class="tbl"><caption>${cap}</caption><tr><th></th>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
+    R.map((row, r) => `<tr class="${key === "E" && sent.includes(r) ? "used" : ""}"><th>${rl[r]}</th>${row.map((v, c) =>
+      `<td><input type="number" step="0.1" inputmode="decimal" id="w-${key}-${r}-${c}" data-w="${key}.${r}.${c}" value="${v}" aria-label="${cap} ${rl[r]} ${cols[c]}"></td>`).join("")}</tr>`).join("") +
+    `</table></div>`;
+}
+function outTable(o, key, cap, label, heat, width) {
+  const M = o[key], words = o.w, n = width || M[0].length;
+  const cols = heat ? (n === 6 ? VOCAB : words) : (n === 6 ? VOCAB : Array.from({ length: n }, (_, i) => label + i));
+  return `<div class="scroll"><table class="tbl"><caption>${cap}</caption><tr><th></th>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
+    M.map((row, t) => `<tr><th class="w${t}">${words[t]}</th>${row.map((v, c) => {
+      const k = `${key}.${t}.${c}`, bg = heat && v !== -Infinity ? `background:color-mix(in srgb,var(--blue) ${Math.round(v * 85)}%,transparent);${v > .55 ? "color:#fff;" : ""}` : "";
+      return `<td class="o${v === -Infinity ? " dim" : ""}" data-k="${k}" style="${bg}">${heat && v !== -Infinity ? v.toFixed(2) : f(v)}</td>`;
+    }).join("")}</tr>`).join("") + `</table></div>`;
+}
+
+const $ = id => document.getElementById(id);
+function buildStatic() {
+  $("steps").innerHTML = STEPS.map(s => `<section class="band step" id="${s.id}"><div class="wrap">
+    <h2><i>${s.n}</i>${s.title}</h2><p class="why">${s.why}</p>
+    <div class="grid">${s.w.map(([k, cap, rows, cols]) => weightTable(k, cap, rows, cols)).join("")}<div id="out-${s.id}" style="display:contents"></div></div>
+  </div></section>`).join("");
+  $("sent").innerHTML = [0, 1, 2].map(t => `<select id="s${t}" aria-label="word ${t + 1}" style="background:${TC[t]}">${VOCAB.map((v, i) => `<option value="${i}"${sent[t] === i ? " selected" : ""}>${v}</option>`).join("")}</select>`).join("") + `<span style="color:var(--mute)">→ guess the next word</span>`;
+  const names = { norm: "RMSNorm", rope: "RoPE", scale: "÷ √4", mask: "causal mask", resid: "residual add", silu: "SiLU" };
+  $("toggles").innerHTML = Object.keys(names).map(k => `<label class="tog${tg[k] ? "" : " off"}"><input type="checkbox" id="t-${k}" data-t="${k}"${tg[k] ? " checked" : ""}>${names[k]}</label>`).join("");
+}
+
+let prev = {}, last = null, sel = null;
+function render() {
+  const o = compute(); last = o;
+  for (const s of STEPS) $("out-" + s.id).innerHTML = s.o.map(([k, cap, lab, heat, wd]) => outTable(o, k, cap, lab, heat, wd)).join("");
+  // flash what changed
+  const now = {};
+  document.querySelectorAll("td.o").forEach(td => {
+    const k = td.dataset.k; now[k] = td.textContent;
+    if (prev[k] !== undefined && prev[k] !== now[k]) { td.classList.add("chg"); requestAnimationFrame(() => setTimeout(() => td.classList.remove("chg"), 50)); }
+  });
+  prev = now;
+  // result
+  const t = 2, p = o.pr[t], order = p.map((v, j) => [v, j]).sort((a, b) => b[0] - a[0]);
+  $("result").innerHTML = `<div>${o.w.join(" ")} …</div><div class="guess">next word: “${VOCAB[o.best[t]]}” (${(p[o.best[t]] * 100).toFixed(0)}%)</div>` +
+    order.map(([v, j]) => `<div class="row"><span>${VOCAB[j]}</span><div class="track"><div class="fill" style="width:${(v * 100).toFixed(1)}%"></div></div><span>${(v * 100).toFixed(0)}%</span></div>`).join("");
+  renderChallenges(o);
+  $("paper").textContent = paperText();
+  save();
+}
+
+const CH = [
+  { t: "Make “my” listen mostly to “I”", h: "Goal: the share of I in my's row (step 5) above 0.60. Hint: the score is q′(my) · k′(I). Change the key table or the query table so they point the same way.", ok: o => o.sh[2][0] > 0.6, st: o => `now ${o.sh[2][0].toFixed(2)}` },
+  { t: "Make it predict “country” after “I love my”", h: "Goal: country on top in the guess box. Hint: the final score is a dot product with the vocabulary row of country (step 1). Make that row point like the final list of my (step 8).", ok: o => o.w.join(" ") === "I love my" && o.best[2] === 3, st: o => `now “${VOCAB[o.best[2]]}”` },
+  { t: "Shut MLP detector 0 for every word", h: "Goal: switch 0 between −0.05 and +0.05 for all 3 words. Hint: SiLU of a big negative number is almost 0. Make row 0 of the gate table strongly negative where n2 is positive.", ok: o => o.sw.every(r => Math.abs(r[0]) < 0.05), st: o => `now ${o.sw.map(r => f(r[0])).join(", ")}` },
+  { t: "See order blindness", h: "Switch RoPE off, note the shares in my's row, then swap the first two words (love I my). The numbers move to new columns, but the values don't change. Switch RoPE back on and they do.", ok: () => false, st: () => (tg.rope ? "RoPE is on" : "RoPE is off") },
+  { t: "See what the residual add protects", h: "Switch the residual add off and watch the guess box. The words' original notebooks (step 1) no longer reach the end.", ok: () => false, st: () => (tg.resid ? "residual add is on" : "residual add is off") },
+];
+function renderChallenges(o) {
+  $("chal").innerHTML = CH.map(c => `<li><b>${c.t}</b><small>${c.h}</small><div class="st${c.ok(o) ? " done" : ""}">${c.ok(o) ? "✓ done · " : ""}${c.st(o)}</div></li>`).join("");
+}
+
+function paperText() {
+  const row = r => r.map(v => f1(v).padStart(5)).join(" ");
+  const tbl = (n, M, lab) => `${n}\n` + M.map((r, i) => `  ${(lab ? lab[i] : "row " + i).padEnd(8)}${row(r)}`).join("\n");
+  return [`Sentence: ${sent.map(i => VOCAB[i]).join(" ")}   (switches: ${Object.entries(tg).map(([k, v]) => `${k} ${v ? "on" : "off"}`).join(", ")})`,
+    tbl("Vocabulary table E (4 numbers per word)", W.E, VOCAB), `γ1: ${row(W.g1)}`,
+    tbl("query table", W.q), tbl("key table", W.k), tbl("value table", W.v), tbl("output table", W.o),
+    `γ2: ${row(W.g2)}`, tbl("gate table", W.gate), tbl("up table", W.up), tbl("down table", W.down), `γf: ${row(W.gf)}`,
+    "RoPE: pair (n0,n2) turns 1 radian per position; pair (n1,n3) turns 0.00316 radian per position.",
+    "Score = q′·k′ ÷ 2.  SiLU(z) = z ÷ (1 + e^(−z)).  RMSNorm: divide by √(mean of squares + 0.00001), times γ."].join("\n\n");
+}
+
+function showCalc(k) {
+  sel = null;
+  $("calc").innerHTML = `<span class="t">How this number was made</span>\n<div style="white-space:pre-wrap">${(last.ex[k] || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")}</div>`;
+}
+function showSlider(inp) {
+  sel = inp;
+  const v = parseFloat(inp.value) || 0;
+  $("calc").innerHTML = `<span class="t">Changing ${inp.getAttribute("aria-label")}: <span id="sv">${v.toFixed(1)}</span></span><input type="range" id="slider" min="-3" max="3" step="0.1" value="${v}" aria-label="value">`;
+  $("slider").addEventListener("input", e => { inp.value = e.target.value; $("sv").textContent = (+e.target.value).toFixed(1); setW(inp); });
+}
+function setW(inp) {
+  const [key, r, c] = inp.dataset.w.split("."), v = parseFloat(inp.value);
+  if (Number.isNaN(v)) return;
+  if (Array.isArray(W[key][0])) W[key][+r][+c] = v; else W[key][+c] = v;
+  render();
+}
+function snapshot() { undo.push(JSON.stringify({ W, sent, tg })); if (undo.length > 50) undo.shift(); }
+function all() { buildStatic(); render(); }
+
+document.addEventListener("focusin", e => { if (e.target.dataset && e.target.dataset.w) { snapshot(); showSlider(e.target); } });
+document.addEventListener("input", e => { if (e.target.dataset && e.target.dataset.w) setW(e.target); });
+document.addEventListener("click", e => { const td = e.target.closest("td.o"); if (td) showCalc(td.dataset.k); });
+document.addEventListener("change", e => {
+  const id = e.target.id;
+  if (/^s\d$/.test(id)) { snapshot(); sent[+id[1]] = +e.target.value; all(); }
+  if (e.target.dataset && e.target.dataset.t) { snapshot(); tg[e.target.dataset.t] = e.target.checked; all(); }
+});
+$("undo").addEventListener("click", () => { const s = undo.pop(); if (s) { ({ W, sent, tg } = JSON.parse(s)); all(); } });
+$("reset").addEventListener("click", () => { snapshot(); seed = 11; W = makeWeights(seed); all(); });
+$("rand").addEventListener("click", () => { snapshot(); seed = Math.floor(Math.random() * 1e6); W = makeWeights(seed); all(); });
+$("copy").addEventListener("click", async e => {
+  $("paperbox").open = true;
+  try { await navigator.clipboard.writeText(paperText()); e.target.textContent = "Copied"; } catch (err) { e.target.textContent = "Select the text below to copy"; }
+  setTimeout(() => (e.target.textContent = "Copy numbers for paper"), 2500);
+});
+
+load(); all();
+}
+</script>
+</body>
+</html>
