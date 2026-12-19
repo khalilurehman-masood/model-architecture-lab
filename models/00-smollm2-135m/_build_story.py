@@ -1,516 +1,493 @@
-"""Builds tiny_model_story.md from the real numbers of the notebook's tiny model.
+"""Builds tiny_model_story.md.
+
+The story uses a tiny model with HAND-DESIGNED weights: every slot of every
+notebook has a meaning (person, feeling, ...), and every table was written by
+hand so that "I love my country" flows through in a way you can explain in words.
+All numbers in the story are computed here, so they are exact.
 
     python _build_story.py
-
-It runs Part 1 of smollm2_walkthrough.ipynb (the tiny model) to get every number,
-then writes the story. Edit the prose here, not in the .md file.
 """
-import contextlib
-import io
-import json
 import math
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
 HERE = Path(__file__).parent
 
-# ---------------------------------------------------------------- run the tiny model from the notebook
-ns = {}
-nb = json.loads((HERE / "smollm2_walkthrough.ipynb").read_text(encoding="utf-8"))
-with contextlib.redirect_stdout(io.StringIO()):
-    for c in nb["cells"]:
-        src = "".join(c["source"])
-        if c["cell_type"] == "markdown" and "Part 2 · The real" in src:
-            break
-        if c["cell_type"] == "code":
-            exec(src.replace("plt.show()", 'plt.close("all")'), ns)
-
-V = ns
-W0 = V["LAYER_WEIGHTS"][0]
-words, D, EPS = V["words"], V["D"], V["EPS"]
-C = 3                                   # we follow "country", position 3
-CW = "country"
-
-
-def f(x, d=2):
-    return ("−" if x < 0 else "+") + f"{abs(x):.{d}f}"
-
-
-def vec(v, d=2):
-    return "[" + ", ".join(f(a, d) for a in v) + "]"
+# =====================================================================
+# The hand-designed model (same design as SmolLM2: RMSNorm, GQA attention, SwiGLU MLP, tied head)
+# =====================================================================
+SLOTS = ["person", "feeling", "belongs", "thing", "done", "speaker"]
+SLOT_MEANING = {
+    "person": "this is (or points to) a person",
+    "feeling": "this is (or carries) a feeling",
+    "belongs": "this is (or carries) belonging to someone",
+    "thing": "this is a thing or place",
+    "done": "the thought is complete, the sentence can end",
+    "speaker": "this is about the speaker",
+}
+D, H, HD, EPS = 6, 2, 3, 1e-5
+WORDS = ["I", "love", "my", "country"]
+VOCAB = ["I", "love", "my", "country", "."]
+E = {"I": [1, 0, 0, 0, 0, 0], "love": [0, 1, 0, 0, 0, 0], "my": [0, 0, 1, 0, 0, 0],
+     "country": [0, 0, 0, 1, 0, 0], ".": [0, 0, 0, 0, 1, 0]}
+KNOB = 0.408                                     # = 1/sqrt(6): a clean word still reads 1 after normalising
+G1, G2, GF = [KNOB] * D, [KNOB] * D, [2.0] * D
 
 
-def slots_table(rows, n, label="slot"):
-    """rows: list of (name, values). Markdown table, one column per slot."""
-    head = "| name | " + " | ".join(f"[{i}]" for i in range(n)) + " |"
-    sep = "|---|" + "---|" * n
-    body = [f"| `{name}` | " + " | ".join(f(v) for v in vals) + " |" for name, vals in rows]
-    return "\n".join([head, sep] + body)
+def r(**kw):
+    out = [0] * D
+    for k_, val in kw.items():
+        out[SLOTS.index(k_)] = val
+    return out
 
 
-# ---------------------------------------------------------------- extra numbers for "country"
-x = V["x"]
-n1 = V["x_norm"]
-g1 = V["gamma"]
-q, k, v = V["q"], V["k"], V["v"]
-qh, qr, kr = V["q_heads"], V["q_rot"], V["k_rot"]
-sc, sh, ho = V["scores"], V["weights"], V["head_out"]
-msg, h = V["attn_out"], V["x_mid"]
-ss_c = sum(a * a for a in x[C]); rms_c = math.sqrt(ss_c / D + EPS)
-
-g2 = W0["post_norm"]
-ss2 = sum(a * a for a in h[C]); rms2 = math.sqrt(ss2 / D + EPS)
-n2 = [g2[i] * h[C][i] / rms2 for i in range(D)]
-gate = [sum(n2[i] * r[i] for i in range(D)) for r in W0["gate"]]
-up = [sum(n2[i] * r[i] for i in range(D)) for r in W0["up"]]
-sw = [g / (1 + math.exp(-g)) for g in gate]
-det = [s * u for s, u in zip(sw, up)]
-mlp = [sum(det[n] * r[n] for n in range(16)) for r in W0["down"]]
-h2 = V["x_out"][C]
-l1 = V["history"][2][1][C]
-nf = V["final"][C]
-logits, probs = V["logits"][C], V["probs"][C]
-VOCAB, E = V["VOCAB"], V["EMBED"]
-order = sorted(range(len(VOCAB)), key=lambda j: -probs[j])
+Z = [0] * D
+# Query table: 6 rows = head 0 (person?, feeling?, belongs?) then head 1 (person?, feeling?, belongs?)
+WQ = [r(feeling=4, belongs=4), Z, r(thing=4),     # head 0: feelings and "my" ask for a person; things ask "whose?"
+      Z, r(thing=4), Z]                           # head 1: things ask "what feeling?"
+QCOLS = ["h0: person?", "h0: feeling?", "h0: belongs?", "h1: person?", "h1: feeling?", "h1: belongs?"]
+WK = [r(person=1), r(feeling=1), r(belongs=1)]    # badge: am I a person / a feeling / a belonging word?
+KCOLS = ["is a person", "is a feeling", "is belonging"]
+WV = [r(person=1), r(feeling=1), r(belongs=1)]    # folder: hands over person / feeling / belonging info
+VCOLS = ["person info", "feeling info", "belonging info"]
+WO = [[1, 0, 0, 1, 0, 0], [0, 1, 0, 0, 1, 0], [0, 0, 1, 0, 0, 1], Z, Z, Z]  # both heads' findings into person/feeling/belongs
+WGATE = [r(feeling=2, belongs=2, thing=2, person=-4),   # detector 0: "a loved, owned thing: thought complete?"
+         r(person=3)]                                     # detector 1: "is a person involved?"
+WUP = [r(thing=1), r(person=1)]
+WDOWN = [[0, 0], [0, 0], [0, 0], [0, 0], [3, 0], [0, 2]]  # detector 0 writes "done", detector 1 writes "speaker"
+DET_NAMES = ["complete thought?", "person involved?"]
 
 
-def dot_named(left_name, left, right_name, right, n):
-    """'L[0]×R[0] + ...' with names, then with numbers, then products."""
-    names = " + ".join(f"{left_name}[{i}]×{right_name}[{i}]" for i in range(n))
-    nums = " + ".join(f"({f(left[i])}×{f(right[i])})" for i in range(n))
-    prods = " ".join(f(left[i] * right[i]) for i in range(n))
-    return names, nums, prods, sum(left[i] * right[i] for i in range(n))
+def norm(vec, g):
+    rms = math.sqrt(sum(a * a for a in vec) / D + EPS)
+    return [g[i] * vec[i] / rms for i in range(D)], rms
 
+
+def lin(vec, M):
+    return [sum(vec[i] * row[i] for i in range(len(vec))) for row in M]
+
+
+def softmax(row):
+    m = max(row)
+    e = [math.exp(s - m) for s in row]
+    return [a / sum(e) for a in e], e, m
+
+
+T = len(WORDS)
+x = [list(E[w_]) for w_ in WORDS]
+n1 = [norm(t, G1)[0] for t in x]
+q = [lin(t, WQ) for t in n1]
+k = [lin(t, WK) for t in n1]
+v = [lin(t, WV) for t in n1]
+sc = [[[sum(q[i][h * HD + n] * k[j][n] for n in range(HD)) / math.sqrt(HD) if j <= i else -math.inf
+        for j in range(T)] for i in range(T)] for h in range(H)]
+sh = [[softmax(sc[h][i])[0] for i in range(T)] for h in range(H)]
+bl = [[[sum(sh[h][i][j] * v[j][n] for j in range(T)) for n in range(HD)] for h in range(H)] for i in range(T)]
+msg = [lin(bl[i][0] + bl[i][1], WO) for i in range(T)]
+h1 = [[x[t][d] + msg[t][d] for d in range(D)] for t in range(T)]
+n2 = [norm(t, G2)[0] for t in h1]
+gate = [lin(t, WGATE) for t in n2]
+up = [lin(t, WUP) for t in n2]
+sw = [[g / (1 + math.exp(-g)) for g in row] for row in gate]
+det = [[a * b for a, b in zip(s, u)] for s, u in zip(sw, up)]
+mlp = [lin(t, WDOWN) for t in det]
+h2 = [[h1[t][d] + mlp[t][d] for d in range(D)] for t in range(T)]
+nf = [norm(t, GF)[0] for t in h2]
+lg = [[sum(nf[t][d] * E[w_][d] for d in range(D)) for w_ in VOCAB] for t in range(T)]
+pr = [softmax(row)[0] for row in lg]
+
+C = 3  # we follow "country"
+
+
+# =====================================================================
+# Formatting helpers
+# =====================================================================
+def f(a, d=2):
+    if a == -math.inf:
+        return "−∞"
+    if abs(a) < 0.5 * 10 ** -d:
+        a = 0.0
+    return ("−" if a < 0 else "") + f"{abs(a):.{d}f}"
+
+
+def table(cols, rows, first="word"):
+    head = f"| {first} | " + " | ".join(cols) + " |"
+    sep = "|---|" + "---|" * len(cols)
+    return "\n".join([head, sep] + [f"| {name} | " + " | ".join(cells) + " |" for name, cells in rows])
+
+
+def vtable(cols, data, names=WORDS, first="word", bold_row=None):
+    rows = []
+    for t, name in enumerate(names):
+        cells = [f(a) for a in data[t]]
+        if bold_row == t:
+            cells = [f"**{c}**" for c in cells]
+            name = f"**{name}**"
+        rows.append((name, cells))
+    return table(cols, rows, first)
+
+
+def stamp(name, vals, cols):
+    on = [f"{c} {f(a)}" for c, a in zip(cols, vals) if abs(a) >= 0.005]
+    rest = " (everything else 0)" if len(on) < len(cols) else ""
+    return f"> **Passport of country:** `{name}` = " + (", ".join(on) if on else "all 0") + rest
+
+
+SOFT = softmax(sc[0][C])
 
 out = []
 w = out.append
 
 # =====================================================================
-w(f"""# The tiny model, told as a story you can keep track of
+w(f"""# The tiny model, explained with numbers that mean something
 
-> Companion to Part 1 of [`smollm2_walkthrough.ipynb`](smollm2_walkthrough.ipynb) and to the
-> [playground](playground/index.html). Every number here is the real number the notebook computes.
-> This file is generated by `_build_story.py`.
+> Companion to the [notebook](smollm2_walkthrough.ipynb) and the [playground](playground/index.html).
+> Generated by `_build_story.py`, which computes every number below.
 
-You told me two things make you lose track:
+This story has two parts:
 
-1. **Whose number is this?** (which word does it belong to?)
-2. **Where did it come from?** (which numbers were used to make it?)
+1. **The whole model as a meeting.** No numbers at all, just the picture of what happens.
+2. **The same meeting with real numbers**, in a tiny model whose weights I **designed by hand** so that
+   every number means something. A `1` in the *person* slot means "this is a person", and you can
+   read every calculation in plain words.
 
-So this story uses three habits, everywhere, without exception:
+Why hand-designed? In a real model, and in the notebook's random tiny model, a number like `0.38`
+has no meaning you can name, so you end up tracking numbers with no story behind them. Here every
+column of every table has a name, so you always know whose number it is and why it's there.
 
-| habit | what it looks like | which problem it solves |
+---
+
+# Part 1 · The model as a meeting
+
+Picture 4 people sitting in a row: **I, love, my, country**. Each one has a **notebook** with a
+short description of themselves. That's the embedding.
+
+Two rules of the room:
+- Everyone can see the people to their **left** and themselves, never anyone to their right. That's the
+  causal mask: when the model writes, the words on the right don't exist yet.
+- The meeting goes in **rounds** (layers). The real SmolLM2 has 30 rounds; our tiny one has 1.
+
+Every round, everyone does the same 7 moves:
+
+| move | in the meeting | in the model | alone or together? |
+|---|---|---|---|
+| 1 | Speak at a normal volume, so nobody drowns the others out | RMSNorm | alone (**lane**) |
+| 2 | Write a **question card** ("what do I want to know?"), wear a **name badge** ("what can I tell you?"), prepare a **folder** ("what I'll hand over") | q, k, v | alone (**lane**) |
+| 3 | Stamp your seat number on the card and badge | RoPE | alone (**lane**) |
+| 4 | Hold your card up against the badges of everyone to your left; the better the match, the more attention you give them | scores, shares | **together (crossroads)** |
+| 5 | Copy a mix of their folders, more from those you paid attention to | blend | **together (crossroads)** |
+| 6 | Write that **into** your notebook, under what's already there; never erase | output table + residual add | alone (**lane**) |
+| 7 | Think quietly: check your notebook against what you know, and write down any conclusion | MLP + residual add | alone (**lane**) |
+
+After the last round, the **last person speaks**: they compare their notebook with a dictionary
+describing every word, and say the best match. That's the next word.
+
+Only moves 4 and 5 involve other people. Everything else, each person does alone in their own
+**lane**. If you remember just one thing, remember that.
+
+---
+
+# Part 2 · The same meeting with numbers that mean something
+
+## The notebook has 6 named slots
+
+In this tiny model every notebook is a list of 6 numbers, and each slot has a meaning:
+
+| slot | name | meaning when it's high |
 |---|---|---|
-| **Every number has a full name** | `q[country][2]` means: step *q*, word *country*, slot *2*. Never a bare number. | whose number |
-| **Every result says what it's made from** | `made from: n1[country] and the query table` | where it came from |
-| **Lanes and the crossroads** | each step is tagged **LANE** (every word alone) or **CROSSROADS** (words meet) | both |
+""" + "\n".join(f"| {i} | **{s}** | {SLOT_MEANING[s]} |" for i, s in enumerate(SLOTS)) + f"""
 
-And we follow **one word, `country`**, from start to finish, keeping its **passport**: after
-every step we stamp its new numbers, so at the end you have its whole life on one page. The other
-words only appear when they meet `country` at the crossroads.
+From now on, every table uses these names as its columns. You never have to remember what "slot 3" is.
 
----
-
-## The map: 4 lanes and 1 crossroads
-
-```
-  lane of I        lane of love      lane of my        lane of country
-     x[I]             x[love]           x[my]             x[country]          embedding
-      │                 │                 │                   │
-     n1[I]            n1[love]          n1[my]            n1[country]          RMSNorm
-      │                 │                 │                   │
-  q k v [I]        q k v [love]      q k v [my]        q k v [country]         three tables
-      │                 │                 │                   │
-  q′ k′ [I]        q′ k′ [love]      q′ k′ [my]        q′ k′ [country]         RoPE
-      │                 │                 │                   │
-  ════╧═════════════════╧═════════════════╧═══════════════════╧════
-                 CROSSROADS: score → share → blend
-     (each word compares its q′ with everyone's k′, then collects their v)
-  ════╤═════════════════╤═════════════════╤═══════════════════╤════
-      │                 │                 │                   │
-  msg, h [I]       msg, h [love]     msg, h [my]       msg, h [country]        output table, + residual
-      │                 │                 │                   │
-  MLP, h2 [I]      MLP, h2 [love]    MLP, h2 [my]      MLP, h2 [country]       norm, detectors, + residual
-```
-
-Almost the whole road is lanes. A word in its lane uses **only its own numbers and the shared tables**.
-The crossroads is the **only** place where one word's numbers touch another word's.
-
-**A quick self-check you can always do:** in a LANE step every table has **one row per word**. At the
-crossroads the scores and shares are **word × word** (who looks at whom).
+**Naming rule:** `step[word]`, for example `q[country]`. A single number is `step[word].slot`, for
+example `x[country].thing`.
 
 ---
 
-## The name list
+## The start: notebooks (embedding) · **LANE**
 
-Keep this open while reading. `[w]` is a word, `[i]` is a slot number.
+Each word copies its row from the vocabulary table. I designed each row to switch on exactly one meaning:
 
-| name | what it is | numbers per word | made from |
+{vtable(SLOTS, x)}
+
+`I` is a person, `love` is a feeling, `my` means "belongs to someone", `country` is a thing or place.
+Right now **nobody knows anything about the others**: `country` doesn't know it's loved, or whose it is.
+
+{stamp("x[country]", x[C], SLOTS)}
+
+---
+
+## Move 1 · Normal volume (RMSNorm) · **LANE**
+
+**Made from:** the word's own notebook and the knobs γ1. No other word.
+
+Each word's notebook is divided by its own typical size (rms), then multiplied by the knobs. I set every
+knob to 0.408 (= 1/√6), so that a notebook with a single `1` still reads `1` after normalising.
+
+For `country`: squares add up to 1, ÷ 6 = 0.1667, √ = rms 0.408. Then *thing*: 0.408 × 1 ÷ 0.408 = **1.00**.
+
+{vtable(SLOTS, n1)}
+
+Nothing visibly changes here, because all four words start at the same volume. Watch for it again in
+move 7: by then the notebooks have collected information and got louder, and the norm brings them back.
+
+---
+
+## Move 2 · Question card, name badge, folder (q, k, v) · **LANE**
+
+**Made from:** the word's own normalised notebook and three tables. No other word.
+
+### The name badge (k): "what can I tell you?"
+
+The key table copies three slots onto the badge:
+
+{vtable(KCOLS, k)}
+
+### The folder (v): "what I'll hand over"
+
+Same idea: the folder holds the same three kinds of information.
+
+{vtable(VCOLS, v)}
+
+`country`'s badge and folder are empty: in this toy, nobody needs to find it.
+
+### The question card (q): "what do I want to know?"
+
+This is where the design gets interesting. There are **two heads**, so every word writes **two
+questions** (head 0 and head 1), each able to ask for a person, a feeling or a belonging word. I wrote
+the query table so that:
+
+- `love` (a feeling) asks with head 0: **"who feels this? I'm looking for a person."**
+- `my` (belonging) asks with head 0: **"whose? I'm looking for a person."**
+- `country` (a thing) asks with head 0: **"whose am I? I'm looking for a belonging word"**, and
+  with head 1: **"how is it felt about? I'm looking for a feeling."**
+- `I` asks nothing: all zeros.
+
+{vtable(QCOLS, q)}
+
+How `country`'s card is made: `q[country].h0:belongs?` = `n1[country]` · row 2 of the query table =
+thing 1.00 × 4 = **4.00**. Row 2 of the table has a 4 in the *thing* column and zeros everywhere else.
+That single 4 *is* the rule "things ask whose they are".
+
+**Why two question heads but one badge and one folder?** Each word asks two different questions, but
+has only one badge and one folder to show. That's GQA: both question heads share the same key and
+value. The real SmolLM2 has 9 question heads sharing 3 badges.
+
+{stamp("q[country]", q[C], QCOLS)}
+
+---
+
+## Move 3 · Seat numbers (RoPE) · *switched off in this story*
+
+In the real model, every card and badge is **turned** by an angle that depends on the seat number, so
+that "the person right next to me" means something. Without it, the room is a bag of people: swap
+`I` and `love` and every match below would come out exactly the same.
+
+I've switched it off here for one honest reason: turning mixes pairs of slots together, so *person*
+would leak into *belongs*, and the slot names would stop being readable. All our questions are about
+**meaning** ("find a person"), not about **seats** ("find my neighbour"), so they still work without it.
+The real model always uses it. The [playground](playground/index.html) has it on, and you can switch it
+off there to see the difference.
+
+---
+
+## Move 4 · Hold the card against the badges (scores and shares) · **CROSSROADS**
+
+This is the first time words touch each other. **Only the other words' badges (k) cross over here.**
+
+**Score** = question card · badge ÷ √3 (the square root of the 3 numbers per head). A matching question
+and badge give 4 × 1 ÷ 1.73 = **2.31**. Anything that doesn't match gives **0**. Words to the right are
+hidden (−∞).
+
+**Made from:** `q[country]` head 0 and each word's `k`, one at a time:
+
+| score | card · badge | in words | ÷ √3 |
 |---|---|---|---|
-| `x[w]` | the word's notebook after embedding | 8 | row of the vocabulary table `E` |
-| `n1[w]` | notebook at standard size | 8 | `x[w]`, knobs `γ1` |
-| `q[w]` | query: what am I looking for? | 8 (head 0 = slots 0–3, head 1 = slots 4–7) | `n1[w]`, query table `Wq` |
-| `k[w]` | key: what do I contain? | 4 (one shared head) | `n1[w]`, key table `Wk` |
-| `v[w]` | value: what do I hand over? | 4 | `n1[w]`, value table `Wv` |
-| `q′[w]`, `k′[w]` | q and k turned by the word's position | 8 and 4 | `q[w]` / `k[w]`, position of `w` |
-| `score₀[a→b]` | head 0: how well a's question fits b | 1 per pair | `q′[a]` head 0, `k′[b]` |
-| `share₀[a→b]` | head 0: how much of a's attention goes to b | 1 per pair | all of a's scores |
-| `blend₀[a]` | head 0: what a collects | 4 | a's shares, everyone's `v` |
-| `msg[w]` | attention's message to the notebook | 8 | `blend₀[w]` + `blend₁[w]`, output table `Wo` |
-| `h[w]` | notebook after attention | 8 | `x[w] + msg[w]` |
-| `n2[w]` | notebook at standard size again | 8 | `h[w]`, knobs `γ2` |
-| `gate[w]`, `up[w]` | detector strength, detector content | 16 | `n2[w]`, tables `Wgate`, `Wup` |
-| `sw[w]` | how open each detector's switch is | 16 | `gate[w]` through SiLU |
-| `det[w]` | what each detector lets through | 16 | `sw[w] × up[w]` |
-| `mlp[w]` | the MLP's message | 8 | `det[w]`, table `Wdown` |
-| `h2[w]` | notebook after layer 0 | 8 | `h[w] + mlp[w]` |
-| `logit[w→word]` | score of a vocabulary word as the next word | 1 per vocabulary word | final notebook, row of `E` |
+""" + "\n".join(
+    f"| `score₀[country→{WORDS[j]}]` | " +
+    " + ".join(f"({f(q[C][n])}×{f(k[j][n])})" for n in range(HD)) +
+    f" | \"whose?\" meets {'a belonging badge: **match**' if j == 2 else 'no belonging badge'} | **{f(sc[0][C][j])}** |"
+    for j in range(T)) + f"""
 
-Weights are named by table and position: `Wq[r][i]` is row r, column i of the query table. `γ1[i]` is knob i.
+Head 1 ("how is it felt about?") matches `love` instead: """ +
+    ", ".join(f"`score₁[country→{WORDS[j]}]` = {f(sc[1][C][j])}" for j in range(T)) + f""".
 
----
+**Shares** = softmax of each row. `exp` makes a score of 2.31 about ten times bigger than a score of 0 (e^2.31 ≈ 10.1, e^0 = 1), then everything is divided by the total so the shares add up to 1. (Subtracting the biggest score first gives the same shares with smaller numbers.)
 
-## Step 1 · Tokenizer · *before the lanes*
-
-`I love my country` → ids `[1, 2, 3, 4]`. Each word gets its own lane from here on:
-
-| lane | word | id | position |
-|---|---|---|---|
-| 0 | I | 1 | 0 |
-| 1 | love | 2 | 1 |
-| 2 | my | 3 | 2 |
-| 3 | **country** | 4 | 3 |
-
----
-
-## Step 2 · Embedding · **LANE**
-
-**Problem:** an id is only a name tag. **Fix:** each word copies its row from the vocabulary table `E`.
-
-**Made from:** `x[w] = E[id of w]`. Nothing else.
-
-{slots_table([(f"x[{w_}]", x[t]) for t, w_ in enumerate(words)], D)}
-
-One row per word: we're in the lanes. Each word knows only itself.
-
-> **Passport of country, stamp 1:** `x[country] = {vec(x[C])}`
-""")
-
-# ---- RMSNorm
-w(f"""---
-
-## Step 3 · RMSNorm · **LANE**
-
-**Problem:** sizes will drift as layers keep adding. **Fix:** divide each word's list by its own typical size (rms), times the knobs `γ1`.
-
-**Made from:** `x[country]` and `γ1` only. No other word is involved.
-
-1. Squares of `x[country]`, added up: {" + ".join(f"({f(a)})²" for a in x[C])} = **{ss_c:.4f}**
-2. Average: {ss_c:.4f} ÷ 8 = {ss_c / D:.4f}. Square root: `rms[country]` = **{rms_c:.4f}**
-3. Every slot: `n1[country][i] = γ1[i] × x[country][i] ÷ rms[country]`
-
-| slot i | γ1[i] | × x[country][i] | ÷ rms[country] | = n1[country][i] |
+| country's row, head 0 | I | love | my | country |
 |---|---|---|---|---|
-""" + "\n".join(f"| {i} | {f(g1[i])} | {f(x[C][i])} | {rms_c:.4f} | **{f(n1[C][i])}** |" for i in range(D)) + f"""
+| score | """ + " | ".join(f(s) for s in sc[0][C]) + f""" |
+| exp(score − {f(SOFT[2])}) | """ + " | ".join(f"{a:.3f}" for a in SOFT[1]) + f""" |
+| **share** (÷ total {sum(SOFT[1]):.3f}) | """ + " | ".join(f"**{a:.2f}**" for a in sh[0][C]) + f""" |
 
-> **Passport of country, stamp 2:** `n1[country] = {vec(n1[C])}`
-""")
+All shares. Rows are who is looking, columns who is looked at:
 
-# ---- q k v
-qn, qnum, qprod, qval = dot_named("n1[country]", n1[C], "Wq[0]", W0["q"][0], D)
-kn, knum, kprod, kval = dot_named("n1[country]", n1[C], "Wk[0]", W0["k"][0], D)
-w(f"""---
+**Head 0** ("who's the person? / whose?")
 
-## Step 4 · Query, key, value · **LANE**
+{table(WORDS, [(WORDS[i], [f(sh[0][i][j]) if j <= i else "–" for j in range(T)]) for i in range(T)], "looking ↓ / at →")}
 
-**Problem:** each word must prepare for the crossroads: a question to ask, a label to show, and content to hand over. **Fix:** run `n1[w]` through three tables. Same input, three different tables, three different outputs.
+**Head 1** ("how is it felt about?")
 
-**Made from:** `n1[country]` and the three tables. Still no other word.
+{table(WORDS, [(WORDS[i], [f(sh[1][i][j]) if j <= i else "–" for j in range(T)]) for i in range(T)], "looking ↓ / at →")}
 
-Each output slot is one dot product with one row of the table. Slot 0 of `q[country]` in full:
+(– = hidden: a word to the right.)
 
-```
-q[country][0] = {qn}
-              = {qnum}
-              = {qprod}
-              = {f(qval, 4)}
-```
+Read them like sentences:
+- `love` gives **{sh[0][1][0]*100:.0f}%** of head 0 to `I`: "the one who feels is I".
+- `my` gives **{sh[0][2][0]*100:.0f}%** of head 0 to `I`: "my means I's".
+- `country` gives **{sh[0][3][2]*100:.0f}%** of head 0 to `my` ("whose? → my"), and **{sh[1][3][1]*100:.0f}%** of head 1 to `love` ("felt how? → loved").
+- `I` can only see itself, so it gives itself 100%. That's not a choice; there's nobody to its left.
+- When a head asks nothing (all zeros), every score is 0 and its attention spreads evenly
+  (`love` head 1: 50/50, `my` head 1: a third each). That's a little harmless blur.
 
-Slot 0 of `k[country]`, same recipe with the key table:
+---
 
-```
-k[country][0] = n1[country] · Wk[0]
-              = {knum}
-              = {kprod}
-              = {f(kval, 4)}
-```
+## Move 5 · Copy from the folders (blend) · **CROSSROADS**
 
-Results for country:
+**Now the other words' folders (v) cross over.** Each word takes share × folder from everyone it can see.
 
-| name | slots |
-|---|---|
-| `q[country]` head 0 (slots 0–3) | {vec(q[C][:4])} |
-| `q[country]` head 1 (slots 4–7) | {vec(q[C][4:])} |
-| `k[country]` | {vec(k[C])} |
-| `v[country]` | {vec(v[C])} |
+**Made from:** `country`'s shares and every word's `v`. Head 0:
 
-The other three words did exactly the same in **their own lanes**, with the same tables. We'll need
-their `k` and `v` at the crossroads, so here they are, each labelled with its owner:
+| from | share | × folder (person, feeling, belonging info) | = copied |
+|---|---|---|---|
+""" + "\n".join(
+    f"| {WORDS[j]} | {sh[0][C][j]:.2f} | ({', '.join(f(a) for a in v[j])}) | ({', '.join(f(sh[0][C][j] * a) for a in v[j])}) |"
+    for j in range(T)) + f"""
+| **sum** | | | **`blend₀[country]` = ({', '.join(f(a) for a in bl[C][0])})** |
 
-| word | `k[w]` (its label) | `v[w]` (its content) |
-|---|---|---|
-""" + "\n".join(f"| {w_} | {vec(k[t])} | {vec(v[t])} |" for t, w_ in enumerate(words)) + f"""
+Head 1 copies mostly `love`'s folder: `blend₁[country]` = ({', '.join(f(a) for a in bl[C][1])}).
 
-> **Passport of country, stamp 3:** `q[country] = {vec(q[C])}`, `k[country] = {vec(k[C])}`, `v[country] = {vec(v[C])}`
-""")
+**This is the moment `country` learns about the sentence.** Head 0 brought back mostly *belonging*
+(from `my`), head 1 brought back mostly *feeling* (from `love`).
 
-# ---- RoPE
-a, b = qh[C][0][0], qh[C][0][2]
-w(f"""---
+---
 
-## Step 5 · RoPE · **LANE**
+## Move 6 · Write it into the notebook (output table + residual add) · **LANE**
 
-**Problem:** at the crossroads, comparing q with k ignores word order. **Fix:** turn each word's `q` and `k` by an angle that depends on its **own** position. `v` is not turned.
+**Made from:** `country`'s two blends, the output table, and its own old notebook.
 
-**Made from:** `q[country]`, `k[country]` and country's position (3). No other word.
+The output table adds what both heads found into the matching slots: person info → *person*, feeling
+info → *feeling*, belonging info → *belongs*. That gives each word's message:
 
-Inside each head, slots pair up: (slot 0, slot 2) turn fast (1 radian per position), (slot 1, slot 3) turn very slowly. country is at position 3, so its fast pair turns 3 radians (172°), its slow pair 0.0095 radians (0.5°).
+{vtable(SLOTS, msg)}
 
-Slot 0 of head 0 in full (a = `q[country][0]` = {f(a)}, b = `q[country][2]` = {f(b)}):
+Then the **residual add**, `h[w] = x[w] + msg[w]`, slot by slot. Nothing is erased:
 
-```
-q′[country][0] = a × cos(3) − b × sin(3)
-               = ({f(a)}) × ({f(math.cos(3), 4)}) − ({f(b)}) × ({f(math.sin(3), 4)})
-               = {f(qr[C][0][0], 4)}
-```
-
-| name | before | after turning |
-|---|---|---|
-| `q′[country]` head 0 | {vec(qh[C][0])} | {vec(qr[C][0])} |
-| `q′[country]` head 1 | {vec(qh[C][1])} | {vec(qr[C][1])} |
-| `k′[country]` | {vec(k[C])} | {vec(kr[C])} |
-
-The fast-pair slots (0 and 2) changed a lot; the slow ones (1 and 3) barely moved.
-
-> **Passport of country, stamp 4:** `q′[country] = {vec(qr[C][0] + qr[C][1])}`, `k′[country] = {vec(kr[C])}`
-""")
-
-# ---- crossroads: scores
-rows = []
-for t, w_ in enumerate(words):
-    nm, num, prod, val = dot_named("q′[country]", qr[C][0], f"k′[{w_}]", kr[t], 4)
-    rows.append((w_, num, prod, val))
-w(f"""---
-
-## Step 6 · Scores · **CROSSROADS**
-
-This is where the lanes open. **Only two things cross over** from the other words: their `k′` (now) and
-their `v` (in step 8). Nothing else about them is used.
-
-**What crosses into country's computation:**
-
-| from word | its `k′[w]` (turned in its own lane, by its own position) |
-|---|---|
-""" + "\n".join(f"| {w_} | {vec(kr[t])} |" for t, w_ in enumerate(words)) + f"""
-
-**Problem:** which words matter to country? **Fix:** compare country's question with each word's label (dot product), divide by √4 = 2.
-
-**Made from:** `q′[country]` head 0 and one word's `k′`, each time.
-
-| score | `q′[country]` head 0 · `k′[w]` | products | sum | ÷ 2 |
+| slot | `x[country]` | + `msg[country]` | = `h[country]` | in words |
 |---|---|---|---|---|
-""" + "\n".join(f"| `score₀[country→{w_}]` | {num} | {prod} | {f(val)} | **{f(val / 2)}** |" for w_, num, prod, val in rows) + f"""
+""" + "\n".join(
+    f"| {s} | {f(x[C][d])} | {f(msg[C][d])} | **{f(h1[C][d])}** | " +
+    {"person": "a little blur", "feeling": "**country is now loved**", "belongs": "**country now belongs to someone**",
+     "thing": "still a thing: kept, because we added instead of replacing", "done": "", "speaker": ""}[s] + " |"
+    for d, s in enumerate(SLOTS)) + f"""
 
-Head 1 does the same with `q′[country]` slots 4–7 and the same `k′`s:
-""" + ", ".join(f"`score₁[country→{w_}]` = {f(sc[1][C][t])}" for t, w_ in enumerate(words)) + f""".
+All four notebooks after attention:
 
-country is the last word, so it may look at every word, itself included. (`I` could only look at itself;
-later words are hidden by the mask.)
-""")
+{vtable(SLOTS, h1, bold_row=C)}
 
-# ---- shares
-s0 = sc[0][C]; m = max(s0); e = [math.exp(s - m) for s in s0]; tot = sum(e)
-w(f"""---
+Read them: `love` now carries *person* (it knows who feels), `my` carries *person* (it knows it means
+"I's"), and `country` carries *feeling* and *belongs*. `I` heard only itself, so its *person* got louder.
 
-## Step 7 · Shares · **CROSSROADS**
-
-**Problem:** scores can be any number; we need shares that add up to 1. **Fix:** softmax over **country's row** of scores.
-
-**Made from:** the 4 scores in country's row (all four are needed, because each share is divided by the same total).
-
-| word looked at | `score₀[country→w]` | exp(score − ({f(m)})) | ÷ total {tot:.3f} = `share₀[country→w]` |
-|---|---|---|---|
-""" + "\n".join(f"| {w_} | {f(s0[t])} | {e[t]:.3f} | **{sh[0][C][t]:.3f}** |" for t, w_ in enumerate(words)) + f"""
-
-Head 1 shares: """ + ", ".join(f"`share₁[country→{w_}]` = {sh[1][C][t]:.3f}" for t, w_ in enumerate(words)) + f""".
-
-Read it as: in head 0, country will take {sh[0][C][0]*100:.0f}% of its information from I, {sh[0][C][1]*100:.0f}% from love, {sh[0][C][2]*100:.0f}% from my, and {sh[0][C][3]*100:.0f}% from itself.
-""")
-
-# ---- blend
-vr = [[sh[0][C][t] * v[t][n] for n in range(4)] for t in range(4)]
-w(f"""---
-
-## Step 8 · Blend · **CROSSROADS**
-
-The second and last thing that crosses: each word's `v`.
-
-**Made from:** `share₀[country→w]` and `v[w]` for every word w.
-
-`blend₀[country][n] = share₀[country→I] × v[I][n] + share₀[country→love] × v[love][n] + share₀[country→my] × v[my][n] + share₀[country→country] × v[country][n]`
-
-| from word | share | × its `v[w]` | = what it contributes |
-|---|---|---|---|
-""" + "\n".join(f"| {w_} | {sh[0][C][t]:.3f} | {vec(v[t])} | {vec(vr[t], 3)} |" for t, w_ in enumerate(words)) + f"""
-| **sum** | | | **`blend₀[country]` = {vec(ho[C][0], 3)}** |
-
-Slot 0 in full: {" + ".join(f"({sh[0][C][t]:.3f}×{f(v[t][0])})" for t in range(4))} = {" ".join(f(vr[t][0], 3) for t in range(4))} = **{f(ho[C][0][0], 3)}**
-
-Head 1, same recipe with its own shares: `blend₁[country]` = {vec(ho[C][1], 3)}
-
-**This is the moment country receives something from the other words.** Everything it learns about
-the sentence arrives here, inside these 8 numbers. Now we leave the crossroads.
-
-> **Passport of country, stamp 5:** `blend[country]` (head 0 then head 1) = {vec(ho[C][0] + ho[C][1])}
-""")
-
-# ---- output table + residual
-joined = ho[C][0] + ho[C][1]
-on, onum, oprod, oval = dot_named("blend[country]", joined, "Wo[0]", W0["o"][0], D)
-w(f"""---
-
-## Step 9 · Output table · **LANE** again
-
-**Problem:** two heads' findings, 4 numbers each; the notebook speaks in 8. **Fix:** glue them (head 0 then head 1) and run through the output table `Wo`.
-
-**Made from:** `blend[country]` and `Wo`. Back in country's own lane.
-
-```
-msg[country][0] = blend[country] · Wo[0]
-                = {onum}
-                = {oprod}
-                = {f(oval, 4)}
-```
-
-`msg[country]` = {vec(msg[C])}
+{stamp("h[country]", h1[C], SLOTS)}
 
 ---
 
-## Step 10 · Residual add · **LANE**
+## Move 7 · Think quietly (MLP) · **LANE**
 
-**Problem:** don't throw away what country already knew. **Fix:** add, slot by slot.
+**Made from:** `country`'s own notebook and the MLP tables. No other word. Attention *collected*
+facts; now each word *draws a conclusion* from them on its own.
 
-**Made from:** `x[country]` (stamp 1) and `msg[country]`. Notice it reaches back to stamp 1: that's the "shortcut" around the attention block.
+1. **Normal volume again.** `h[country]` is louder now, so RMSNorm scales it back: `n2[country]` =
+   """ + ", ".join(f"{s} {f(a)}" for s, a in zip(SLOTS, n2[C]) if abs(a) >= 0.005) + f""".
+2. **Two detectors** (the real model has 1,536). Each has a **gate** (how strongly it fires) and an
+   **up** (what it would add):
+   - detector 0, **"complete thought?"**: gate = 2×feeling + 2×belongs + 2×thing − 4×person, up = thing.
+     It fires for a loved, owned thing, and people push it down.
+   - detector 1, **"person involved?"**: gate = 3×person, up = person.
+3. **SiLU switch:** a negative gate leaves the switch nearly shut, a positive gate opens it.
+4. **Let through** = switch × up.
 
-| slot i | `x[country][i]` | + `msg[country][i]` | = `h[country][i]` |
-|---|---|---|---|
-""" + "\n".join(f"| {i} | {f(x[C][i])} | {f(msg[C][i])} | **{f(h[C][i])}** |" for i in range(D)) + f"""
-
-> **Passport of country, stamp 6:** `h[country] = {vec(h[C])}`
-""")
-
-# ---- MLP
-dn = max(range(16), key=lambda n: abs(det[n]))
-w(f"""---
-
-## Step 11 · MLP · **LANE**
-
-**Problem:** attention only collected and averaged; now country must process what it has. **Fix:** normalise, 16 detectors, add the result.
-
-**Made from:** `h[country]` and the MLP tables. No other word.
-
-1. **Normalise:** rms of `h[country]` = {rms2:.4f}, times knobs `γ2` → `n2[country]` = {vec(n2)}
-2. **Detectors:** `gate[country][d] = n2[country] · Wgate[d]` and `up[country][d] = n2[country] · Wup[d]`, for d = 0…15
-3. **Switch:** `sw[country][d] = gate ÷ (1 + e^(−gate))`. Negative gate → nearly shut
-4. **Let through:** `det[country][d] = sw[country][d] × up[country][d]`
-
-| detector d | `gate` | `sw` (switch) | `up` | `det` = sw × up |
-|---|---|---|---|---|
-""" + "\n".join(f"| {d} | {f(gate[d])} | {f(sw[d])} | {f(up[d])} | {f(det[d])} |" for d in range(16)) + f"""
-
-The biggest one is detector {dn}: its gate {f(gate[dn])} opens the switch to {f(sw[dn])}, and {f(sw[dn])} × {f(up[dn])} = {f(det[dn])}.
-
-5. **Back to 8 slots:** `mlp[country][i] = det[country] · Wdown[i]` → `mlp[country]` = {vec(mlp)}
-6. **Residual add:** `h2[country][i] = h[country][i] + mlp[country][i]`
-
-| slot i | `h[country][i]` | + `mlp[country][i]` | = `h2[country][i]` |
-|---|---|---|---|
-""" + "\n".join(f"| {i} | {f(h[C][i])} | {f(mlp[i])} | **{f(h2[i])}** |" for i in range(D)) + f"""
-
-> **Passport of country, stamp 7 (end of layer 0):** `h2[country] = {vec(h2)}`
-""")
-
-# ---- layer 1 + final
-w(f"""---
-
-## Step 12 · Layer 1 · lanes, crossroads, lanes again
-
-Layer 1 repeats steps 3–11 with **its own tables**. Starting point: every word's `h2` from layer 0.
-At its crossroads, country meets the *updated* `k′` and `v` of the others: by now they've already
-heard from their neighbours once, so country learns more this time.
-
-> **Passport of country, stamp 8 (end of layer 1):** {vec(l1)}
-
----
-
-## Step 13 · Next-word guess · **LANE**
-
-**Problem:** 8 numbers, but we need a word. **Fix:** normalise with `γf`, then compare with every row of the vocabulary table `E` (the same table as step 2).
-
-**Made from:** country's final notebook and `E`.
-
-`final[country]` = {vec(nf)}
-
-`logit[country→word] = final[country] · E[id of word]`, then softmax over all 12:
-
-| word | `logit[country→word]` | probability |
-|---|---|---|
-""" + "\n".join(f"| {VOCAB[j]} | {f(logits[j])} | {probs[j]:.3f} |" for j in order[:6]) + f"""
-| … 6 more | | {sum(probs[j] for j in order[6:]):.3f} together |
-
-Guess: **{VOCAB[order[0]]}**. Nonsense, because the tables are random. The machinery is what matters.
-
----
-
-## country's full passport
-
-Its whole life, one line per step. Read it top to bottom and you know exactly where it was at every point.
-
-| stamp | step | lane or crossroads | name | made from | numbers |
+| word | detector | gate | switch = silu(gate) | up | let through |
 |---|---|---|---|---|---|
-| 1 | embedding | lane | `x[country]` | `E[4]` | {vec(x[C])} |
-| 2 | RMSNorm | lane | `n1[country]` | `x[country]`, `γ1` | {vec(n1[C])} |
-| 3 | q | lane | `q[country]` | `n1[country]`, `Wq` | {vec(q[C])} |
-| 3 | k | lane | `k[country]` | `n1[country]`, `Wk` | {vec(k[C])} |
-| 3 | v | lane | `v[country]` | `n1[country]`, `Wv` | {vec(v[C])} |
-| 4 | RoPE | lane | `q′[country]` | `q[country]`, position 3 | {vec(qr[C][0] + qr[C][1])} |
-| 4 | RoPE | lane | `k′[country]` | `k[country]`, position 3 | {vec(kr[C])} |
-| – | scores | **crossroads** | `score₀[country→·]` | `q′[country]`, everyone's `k′` | {vec([s / 1 for s in sc[0][C]])} |
-| – | shares | **crossroads** | `share₀[country→·]` | country's 4 scores | {vec(sh[0][C], 3)} |
-| 5 | blend | **crossroads** | `blend[country]` | shares, everyone's `v` | {vec(ho[C][0] + ho[C][1])} |
-| – | output table | lane | `msg[country]` | `blend[country]`, `Wo` | {vec(msg[C])} |
-| 6 | + residual | lane | `h[country]` | `x[country]` + `msg[country]` | {vec(h[C])} |
-| – | MLP | lane | `mlp[country]` | `h[country]`, `γ2`, MLP tables | {vec(mlp)} |
-| 7 | + residual | lane | `h2[country]` | `h[country]` + `mlp[country]` | {vec(h2)} |
-| 8 | layer 1 | lanes + crossroads | after layer 1 | `h2` of every word | {vec(l1)} |
-| – | final | lane | `final[country]` | after layer 1, `γf` | {vec(nf)} |
+""" + "\n".join(
+    f"| {WORDS[t]} | {DET_NAMES[d]} | {f(gate[t][d])} | {f(sw[t][d])} | {f(up[t][d])} | **{f(det[t][d])}** |"
+    for t in range(T) for d in range(2)) + f"""
 
-Notice the "made from" column: except in the three crossroads rows, everything country uses is its own
-earlier stamp plus a shared table.
+`country`'s detector 0 in full: gate = 2×{f(n2[C][1])} + 2×{f(n2[C][2])} + 2×{f(n2[C][3])} − 4×{f(n2[C][0])} = **{f(gate[C][0])}**,
+switch = {f(gate[C][0])} ÷ (1 + e^(−{f(gate[C][0])})) = {f(sw[C][0])}, × up {f(up[C][0])} = **{f(det[C][0])}**.
+For `love` and `my` the same detector's gate is negative, so their switch stays shut: they aren't a
+"loved, owned thing".
+
+5. **Write the conclusion back** (down table): detector 0 writes into *done* (× 3), detector 1 into *speaker* (× 2).
+6. **Residual add** again: `h2[w] = h[w] + mlp[w]`.
+
+{vtable(SLOTS, h2, bold_row=C)}
+
+`country` now says: a thing, loved, owned, and **the thought is complete** (*done* = {f(h2[C][4])}).
+The *person* words (`I`, and `love`/`my` through what they copied) picked up *speaker*.
+
+{stamp("h2[country]", h2[C], SLOTS)}
 
 ---
 
-## Doing it on paper
+## The last person speaks (final norm + dictionary) · **LANE**
 
-- **One card per word**, in its colour. After every LANE step, write the step's name and the word's new numbers on that word's card. That's its passport.
-- **Never write a bare number.** Write `q[country][2] = −0.68`, not `−0.68`.
-- **In a lane, only look at one card** (plus the table you're multiplying by).
-- **At the crossroads, lay the cards side by side,** and take only `k′` and `v` from the other cards.
-- **Check the shape:** lane results have one row per word; scores and shares are word × word.
-- Work one word at a time. country first, then the others. Then check your cards against the [playground](playground/index.html) (tap any number to see its calculation) or this story.
+**Made from:** `country`'s final notebook and the vocabulary table (the same rows as at the start).
+
+Normalise once more, with the final knobs turned up to 2 so the model speaks confidently. Then compare
+with every word's dictionary row (dot product). A word scores high when its row points the same way as
+the notebook:
+
+`final[country]` = """ + ", ".join(f"{s} {f(a)}" for s, a in zip(SLOTS, nf[C]) if abs(a) >= 0.005) + f"""
+
+| candidate next word | its row switches on | score = final · row | probability |
+|---|---|---|---|
+""" + "\n".join(
+    f"| `{VOCAB[j]}` | {[s for s, a in zip(SLOTS, E[VOCAB[j]]) if a][0]} | {f(lg[C][j])} | **{pr[C][j]*100:.0f}%** |"
+    for j in sorted(range(len(VOCAB)), key=lambda j: -pr[C][j])) + f"""
+
+The `.` row switches on *done*, and *done* is by far `country`'s loudest slot, so the model says
+**`I love my country .`** ({pr[C][4]*100:.0f}%). It ends the sentence because move 7 concluded the
+thought was complete.
+
+(The other three positions also make guesses, but I only designed the tables for the last word, so
+theirs aren't meaningful.)
+
+---
+
+## country's passport
+
+Its whole life on one page. Only the two crossroads rows use anything from other words.
+
+| step | lane or crossroads | what country knows | person | feeling | belongs | thing | done | speaker |
+|---|---|---|---|---|---|---|---|---|
+| start (`x`) | lane | "I am a thing" | """ + " | ".join(f(a) for a in x[C]) + f""" |
+| question card (`q`) | lane | asks "whose?" (head 0) and "felt how?" (head 1) | | | | | | |
+| shares | **crossroads** | head 0 → my {sh[0][C][2]:.2f}, head 1 → love {sh[1][C][1]:.2f} | | | | | | |
+| after attention (`h`) | **crossroads**, then lane | "I am loved, and I belong to someone" | """ + " | ".join(f(a) for a in h1[C]) + f""" |
+| after thinking (`h2`) | lane | "a loved, owned thing: the thought is complete" | """ + " | ".join(f(a) for a in h2[C]) + f""" |
+| guess | lane | the next word is `.` ({pr[C][4]*100:.0f}%) | | | | | | |
+
+---
+
+## What changes in the real model
+
+| this story | real SmolLM2-135M |
+|---|---|
+| 6 slots, each with a name | 576 slots, none with a clean name. Meanings are spread across many slots and overlap |
+| weights written by hand to tell a story | weights *learned* from 2 trillion words; nobody wrote the rules, training found them |
+| questions about meaning only, so RoPE could stay off | RoPE always on; many heads ask about position ("previous word", "start of sentence") |
+| 2 question heads, 1 shared badge and folder | 9 question heads, 3 shared badges and folders |
+| 2 detectors | 1,536 detectors per layer |
+| 1 round | 30 rounds: each round, words learn from neighbours who have already learned from theirs |
+
+The moves are exactly the same. When the real model's numbers look meaningless, picture this story
+happening underneath, smeared across 576 unnamed slots.
+
+**What to do next:** in the [playground](playground/index.html), change one number in a table and read
+the result this story's way: *who is asking, whose badge matches, what gets copied, what gets concluded*.
 """)
 
 (HERE / "tiny_model_story.md").write_text("\n".join(out), encoding="utf-8")
 print("wrote tiny_model_story.md")
+print("country shares h0", [round(a, 2) for a in sh[0][C]], "h1", [round(a, 2) for a in sh[1][C]],
+      "guess", VOCAB[max(range(5), key=lambda j: pr[C][j])], round(max(pr[C]), 3))

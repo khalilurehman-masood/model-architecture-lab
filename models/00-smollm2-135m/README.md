@@ -24,7 +24,7 @@
 | `toy_examples.py` | hand-checkable numbers for each component | no |
 | `knockout_experiments.py` | breaks one component at a time in the real model | **yes**, ~270 MB |
 | `playground/index.html` | **interactive playground**: a smaller copy (3 words, 4 numbers, 1 head, 1 layer). Change any weight or switch a component off and watch every step recompute; tap a number to see its arithmetic. Open the file in any browser | no |
-| `tiny_model_story.md` | **start here if the model still feels blurry**: the tiny example told as a story that follows one word (`country`) through 4 lanes and 1 crossroads, with a full name on every number, what each number is made from, and the word's passport of stamps (built by `_build_story.py`) | no |
+| `tiny_model_story.md` | **start here if the model still feels blurry**: the model as a meeting of 4 people, then the same meeting in a tiny model with **hand-designed weights where every slot has a meaning** (person, feeling, belongs, thing, …), so every number can be read in words. Built by `_build_story.py` | no |
 | `smollm2_walkthrough.ipynb` | **every component as a plain Python program, number by number**, on "I love my country" ([open in Colab](https://colab.research.google.com/github/khalilurehman-masood/model-architecture-lab/blob/main/models/00-smollm2-135m/smollm2_walkthrough.ipynb)) | Part 2 only |
 | `make_diagram.py` | draws `figures/full_model.svg` (every operation, real numbers) | **yes** |
 | `logit_lens.py` | draws `figures/logit_lens.svg` (the model's guess after every layer) | **yes** |
