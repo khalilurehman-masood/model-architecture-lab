@@ -4,3 +4,4 @@ __pycache__/
 *.safetensors
 *.bin
 .ipynb_checkpoints/
+gemma4_pieces/
