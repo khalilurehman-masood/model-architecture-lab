@@ -10,7 +10,7 @@ shows. What each field actually does gets confirmed from the code and paper duri
 | # | model | kind | why it's next | what's new (from config) | how we study it on CPU |
 |---|---|---|---|---|---|
 | 0 | [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) | LM | baseline anatomy | nothing (standard Llama recipe) | real weights ✅ **done** |
-| 1 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B) | LM (+ vision, audio) | newest small Google model; many new parts | 4:1 sliding/global attention, different head size for global layers (256 vs 512), per-layer input embeddings (`hidden_size_per_layer_input`), logit soft-capping, built-in audio encoder | text backbone: real weights are 5.1B total (much of it embeddings), so ~10 GB in bf16. Tight but possible; trace from config otherwise |
+| 1 | [Gemma 4 E2B](models/01-gemma-4-e2b/) | LM (+ vision, audio) | newest small Google model | per-layer embeddings, QK-norm, 4:1 sliding/global, p-RoPE, KV sharing, layer scalar, soft-capping | ✅ **done**: layer 0 on real weights via range reads; full text model optional |
 | 2 | [Nemotron 3 Nano 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16) | LM | first state-space hybrid | Mamba-2 layers mixed with a few attention layers (`hybrid_override_pattern`), squared-ReLU MLP | real weights in bf16 (~8 GB) + config trace |
 | 3 | **off-domain: vision encoder** | vision | sets up every later multimodal model | patch embeddings, 2-D position, contrastive training | candidates: Gemma 4's own vision tower, SigLIP 2. Pick at the time |
 | 4 | [LFM2.5-350M](https://huggingface.co/LiquidAI/LFM2.5-350M) | LM | cheap local mixing instead of attention | 10 short-convolution layers + 6 attention layers | real weights (small) |

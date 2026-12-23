@@ -20,3 +20,14 @@ this page is only for going deeper or finding where something came from.
 | tied embeddings | output head reuses the input embedding matrix | [00 §3.9](../models/00-smollm2-135m/README.md#39-final-norm--lm-head-vector--next-token-probabilities) |
 | perplexity | exp(mean loss): how surprised the model is | 00 §7 |
 | attention sink | heads park unused attention on token 0 | 00 §7 |
+| scaled embedding | multiply each embedding row by √width | [01 3.1](../models/01-gemma-4-e2b/README.md#31-tokenizer-and-scaled-embedding) |
+| per-layer embeddings (PLE) | each layer gets its own looked-up note per word | [01 3.2](../models/01-gemma-4-e2b/README.md#32-per-layer-embeddings-ple--the-biggest-idea-in-this-model) |
+| QK-norm, V-norm | normalise each head's q, k, v; no ÷√d needed | [01 3.3](../models/01-gemma-4-e2b/README.md#33-qk-norm-v-norm-and-no-d) |
+| MQA | all query heads share one key/value head | [01 3.3](../models/01-gemma-4-e2b/README.md#33-qk-norm-v-norm-and-no-d) |
+| sliding-window attention | local layers see only the last N tokens | [01 3.4](../models/01-gemma-4-e2b/README.md#34-local-and-global-layers-sliding-window-proportional-rope) |
+| proportional RoPE | rotate only part of each head; the rest compares content only | [01 3.4](../models/01-gemma-4-e2b/README.md#34-local-and-global-layers-sliding-window-proportional-rope) |
+| sandwich norms | normalise a block's output before adding it | [01 3.5](../models/01-gemma-4-e2b/README.md#35-sandwich-norms) |
+| GeGLU | gated MLP with a GELU switch | [01 3.6](../models/01-gemma-4-e2b/README.md#36-geglu-mlp) |
+| layer scalar | one learned number scales each layer's output | [01 3.7](../models/01-gemma-4-e2b/README.md#37-layer-scalar) |
+| KV sharing | later layers reuse an earlier layer's keys and values | [01 3.8](../models/01-gemma-4-e2b/README.md#38-kv-sharing-and-double-wide-mlps) |
+| logit soft-capping | cap × tanh(score / cap) | [01 3.9](../models/01-gemma-4-e2b/README.md#39-final-norm-tied-head-soft-capping) |

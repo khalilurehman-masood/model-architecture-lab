@@ -26,16 +26,22 @@ Most tasks share a backbone and differ only at the two ends:
 | family | mechanism | studied in |
 |---|---|---|
 | sequence mixing | full causal attention, MHA/GQA | 00 |
-| sequence mixing | sliding-window attention | — (#1) |
+| sequence mixing | sliding-window attention | 01 |
+| sequence mixing | MQA (one k/v head) | 01 |
+| sequence mixing | KV sharing across layers | 01 |
 | sequence mixing | state-space (Mamba-2) | — (#2) |
 | sequence mixing | short convolutions | — (#4) |
 | sequence mixing | linear attention / delta rule | — (#5) |
 | position | RoPE | 00 |
+| position | proportional (partial) RoPE | 01 |
 | channel mixing | SwiGLU MLP | 00 |
+| channel mixing | GeGLU MLP | 01 |
 | channel mixing | mixture of experts | — (#5) |
 | normalisation | RMSNorm, pre-norm | 00 |
+| normalisation | sandwich norms, QK-norm, layer scalar | 01 |
 | embeddings | tied input/output | 00 |
-| embeddings | per-layer embeddings | — (#1) |
+| embeddings | per-layer embeddings | 01 |
+| output | logit soft-capping | 01 |
 | generation | autoregressive, KV cache | 00 |
 | generation | multi-token prediction | — (#5) |
 | generation | diffusion | — (watch list) |
